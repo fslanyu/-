@@ -2046,7 +2046,7 @@ function ensureOTHistory(person, year) {
 }
 
 // ── 云端同步状态（页头一行小字：☁ 已同步 / 未连接；未连接可点一下重试）──
-const APP_VER = '2026-11-25k';
+const APP_VER = '2026-11-25l';
 const APP_START = Date.now();
 function updateSyncBanner() {
   try {
@@ -3062,9 +3062,11 @@ function lockPerson(name) {
 }
 
 function changePersonPin(name) {
-  showPinPrompt(name, '修改锁定密码', (pin) => {
+  if (!isAdmin && name !== currentPerson) { showToast('🔒 只能改自己的密码', true); return; }
+  showPinPrompt(name, '修改锁定密码（新密码，至少4位）', (pin) => {
     if (pin.length < 4) { showToast('密码至少4位', true); return; }
     setPersonPin(name, pin);
+    persistUnlock(name);
     showToast('✅ 密码已修改');
     render();
   });
@@ -4093,6 +4095,7 @@ function render() {
         ${isPersonLocked(currentPerson) ? `
           ${unlockedPersons.has(currentPerson) ? `
             <span style="font-size:11px;color:#2d8a2d;">🔓 已解锁</span>
+            <button class="add-person-btn" onclick="changePersonPin('${currentPerson.replace(/'/g,"\\'")}')" style="font-size:11px;">修改密码</button>
           ` : `
             <span style="font-size:11px;color:#d14343;">🔒 已锁定</span>
             <button class="add-person-btn" onclick="unlockPerson('${currentPerson.replace(/'/g,"\\'")}')" style="border-color:#4a6cf7;color:#4a6cf7;font-size:11px;">输入密码解锁</button>
