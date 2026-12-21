@@ -1165,6 +1165,10 @@ if (_SB) {
       if (Object.keys(_C.pinMap).length === 0) return orig_getPersonPin(name);
       return (_C.pinMap[name] && _C.pinMap[name].pin) || '';
     };
+    // ★ 2026-11-25j 锁定名单（pins）是否已从云端拉到：拉不到就不许非管理员选/换身份、不许填报（fail-closed）
+    //   以前 pins 拉不到会退回本机 localStorage 判断 → 等于"全公司都没锁"，
+    //   员工直接顶别人名字填报（2026-12-21 林颖顶着蓝义琨名字填"迟到"那次）。
+    window.__pinsLoaded = function() { return Object.keys(_C.pinMap).length > 0; };
     setPersonPin = function(name, pin) {
       _C.pinMap[name] = { locked: true, pin };
       _sWriteRetry('锁定 ' + name, async () => {
@@ -2028,7 +2032,7 @@ function ensureOTHistory(person, year) {
 }
 
 // ── 云端同步状态（页头一行小字：☁ 已同步 / 未连接；未连接可点一下重试）──
-const APP_VER = '2026-11-25i';
+const APP_VER = '2026-11-25j';
 const APP_START = Date.now();
 function updateSyncBanner() {
   try {
@@ -2085,7 +2089,7 @@ function identityGateBtnHtml(list) {
   return list.map(function (n) {
     return '<button data-n="' + n.replace(/"/g, '&quot;') + '" onclick="pickIdentityFromGate(this.getAttribute(\'data-n\'))" '
       + 'style="margin:4px;padding:10px 14px;font-size:15px;border:1px solid #d9dce1;border-radius:8px;background:#fff;color:#333;">'
-      + n + (isPersonLocked(n) ? ' 🔒' : '') + '</button>';
+      + n + ((isPersonLocked(n) || (window.__pinsLoaded && !window.__pinsLoaded())) ? ' 🔒' : '') + '</button>';
   }).join('');
 }
 // 就地把名字铺进闸门（名单后到也能补上，不用整页重开）
@@ -2216,6 +2220,11 @@ function filterIdentityGate(q) {
 }
 function pickIdentityFromGate(name) {
   if (!name) return;
+  // ★ 2026-11-25j fail-closed：锁定名单没拉到（云端没连上）→ 一律不许选身份，等同步到了再选
+  if (!isAdmin && window.__pinsLoaded && !window.__pinsLoaded()) {
+    showToast('🔒 锁定名单还没同步到（没连上云端），暂时不能选身份。请稍等几秒或点「重新加载名单」', true);
+    return;
+  }
   if (!isAdmin && isPersonLocked(name) && !unlockedPersons.has(name)) {
     showPinPrompt(name, '此身份已锁定，请输入密码（你自己设的那个；忘了找琨、景斌重置）', function (pin) {
       if (pin === getPersonPin(name)) { persistUnlock(name); finishPickIdentity(name); }
@@ -4038,10 +4047,8 @@ function render() {
         <div class="person-tabs" id="personTabs"></div>
         <button class="add-person-btn" onclick="addPerson()">＋ 添加</button>
       ` : `
-        <select class="identity-select" id="identitySelect" onchange="onIdentityChange(this.value)">
-          ${(!currentPerson) ? '<option value="" selected>— 请选择你的姓名 —</option>' : ''}
-          ${people.map(p => { const eid = getEmployeeId(p); return `<option value="${p}" ${p===currentPerson?'selected':''}>${p}${eid?'('+eid+')':''}${isPersonLocked(p)?' 🔒':''}</option>`; }).join('')}
-        </select>
+        <span style="font-size:14px;font-weight:600;">${currentPerson ? currentPerson + (getEmployeeId(currentPerson) ? '(' + getEmployeeId(currentPerson) + ')' : '') : '— 请选择你的姓名 —'}</span>
+        <button class="add-person-btn" onclick="resetIdentityPick()" style="font-size:11px;">重新选身份</button>
         ${isPersonLocked(currentPerson) ? `
           ${unlockedPersons.has(currentPerson) ? `
             <span style="font-size:11px;color:#2d8a2d;">🔓 已解锁</span>
@@ -4050,7 +4057,7 @@ function render() {
             <button class="add-person-btn" onclick="unlockPerson('${currentPerson.replace(/'/g,"\\'")}')" style="border-color:#4a6cf7;color:#4a6cf7;font-size:11px;">输入密码解锁</button>
           `}
         ` : `
-          <span style="font-size:11px;color:#999;">选择您的姓名以填写考勤</span>
+          <span style="font-size:11px;${(window.__pinsLoaded && !window.__pinsLoaded()) ? 'color:#d14343;' : 'color:#999;'}">${(window.__pinsLoaded && !window.__pinsLoaded()) ? '⚠️ 锁定名单未同步（检查网络/刷新）' : '选择您的姓名以填写考勤'}</span>
           <button class="add-person-btn" onclick="lockPerson('${currentPerson.replace(/'/g,"\\'")}')" style="border-color:#4a6cf7;color:#4a6cf7;">🔒 锁定我的身份</button>
         `}
         <span style="color:#ccc;margin:0 4px;">|</span>
@@ -4195,6 +4202,16 @@ function applyTabVisibility() {
   }
 }
 
+// ★ 2026-11-25j 非管理员不能再免密切身份（以前靠下拉框直接切成别人）。
+//   要换回自己：点「重新选身份」→ 回到姓名选择页（选别人仍需对方密码）。
+function resetIdentityPick() {
+  if (isAdmin) return;
+  if (!confirm('确定重新选择身份吗？\n\n会回到姓名选择页；选别人要输入对方密码。')) return;
+  try { localStorage.removeItem(STORAGE_CURRENT); } catch(e) {}
+  currentPerson = ''; viewTarget = null; activeDate = null;
+  try { location.reload(); } catch(e) {}
+}
+
 function onIdentityChange(name) {
   if (isAdmin) {
     currentPerson = name;
@@ -4202,6 +4219,13 @@ function onIdentityChange(name) {
     activeDate = null;
     document.getElementById('notePanel')?.classList.remove('active');
     render();
+    return;
+  }
+  // ★ 2026-11-25j：非管理员一律不许把身份切成别人
+  if (name !== currentPerson) {
+    const sel = document.getElementById('identitySelect');
+    if (sel) sel.value = currentPerson;
+    showToast('🔒 只能以本人身份填报，不能切换成别人', true);
     return;
   }
   // 非管理员：先检查目标身份是否锁定
@@ -4559,6 +4583,8 @@ function renderDaysGrid() {
         cell.addEventListener('click', () => {
           if (identityNotReady()) {
             showToast(identityBlockMsg(), true);
+          } else if (window.__pinsLoaded && !window.__pinsLoaded()) {
+            showToast('🔒 锁定名单还没同步到（没连上云端），暂时不能填报。请检查网络后刷新页面', true);
           } else if (isPersonLocked(currentPerson) && !unlockedPersons.has(currentPerson)) {
             showToast('🔒 此身份已锁定，请先输入密码解锁', true);
           } else if (key < cutoffStr) {
