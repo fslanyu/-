@@ -1596,6 +1596,20 @@ if (_SB) {
   // 延迟安装 init 覆写（等第二个 script 块的 init 定义好）
   setTimeout(() => {
     const _orig_init = init;
+    // ★ 2026-11-25k：选完身份后就地加载（当月/全年历史/超时余额/今日休息），不再整页 reload
+    window.__afterPickIdentity = function () {
+      (async function () {
+        try { render(); } catch(e) {}
+        try { if (!_C.people || !_C.people.length) await _loadAll(1); } catch(e) {}
+        try { render(); } catch(e) {}   // render 里 loadData 会异步拉当月云端数据并再 render
+        try { await ensureOTHistory(currentPerson, currentYear); } catch(e) {}
+        try { await window.__preloadPersonYear(currentPerson, currentYear - 1); } catch(e) {}
+        try { render(); } catch(e) {}
+        try { refreshFullDays(); } catch(e) {}
+        try { loadTodayRest(); } catch(e) {}
+        try { window.__pushPersonAllMonths(currentPerson, false); } catch(e) {}
+      })();
+    };
     init = async function() {
       // ★ 保存原始 localStorage savePeople（在 _injectOverrides 替换之前）
       const _orig_savePeople_ls = savePeople;
@@ -2032,7 +2046,7 @@ function ensureOTHistory(person, year) {
 }
 
 // ── 云端同步状态（页头一行小字：☁ 已同步 / 未连接；未连接可点一下重试）──
-const APP_VER = '2026-11-25j';
+const APP_VER = '2026-11-25k';
 const APP_START = Date.now();
 function updateSyncBanner() {
   try {
@@ -2225,6 +2239,12 @@ function pickIdentityFromGate(name) {
     showToast('🔒 锁定名单还没同步到（没连上云端），暂时不能选身份。请稍等几秒或点「重新加载名单」', true);
     return;
   }
+  if (!isAdmin && !isPersonLocked(name)) {
+    // ★ 2026-11-25k：第一次选某个未锁定身份（比如从没设过密码的人）→ 必须当场设一个密码，
+    //   否则谁都能在闸门免密选成他、顶他的名填报（张育光就是这样没锁）。
+    forceSetPinThenPick(name);
+    return;
+  }
   if (!isAdmin && isPersonLocked(name) && !unlockedPersons.has(name)) {
     showPinPrompt(name, '此身份已锁定，请输入密码（你自己设的那个；忘了找琨、景斌重置）', function (pin) {
       if (pin === getPersonPin(name)) { persistUnlock(name); finishPickIdentity(name); }
@@ -2246,8 +2266,29 @@ function finishPickIdentity(name) {
   const np = document.getElementById('notePanel'); if (np) np.classList.remove('active');
   render();
   showToast('👤 身份：' + name);
-  // 重新走一遍完整加载（本机缓存 + 云端当月 + 全年历史），最省事也最不容易出错
+  // ★ 2026-11-25k：改成就地加载（不再整页 reload）——以前选完身份要等一两秒黑屏重载
+  if (typeof window.__afterPickIdentity === 'function') {
+    try { window.__afterPickIdentity(); return; } catch (e) {}
+  }
+  // 兜底：极端情况仍走整页重载（本机缓存 + 云端当月 + 全年历史）
   setTimeout(function () { try { location.reload(); } catch (e) {} }, 300);
+}
+
+// ★ 2026-11-25k：选未锁定身份时强制设密码（≥4位）
+function forceSetPinThenPick(name) {
+  showPinPrompt(name, '第一次选这个身份，请先设一个锁定密码（至少4位；忘了找琨、景斌重置）', function (pin) {
+    if (!pin || pin.length < 4) {
+      showToast('⚠️ 密码至少4位，请重新设置', true);
+      setTimeout(function () { try { forceSetPinThenPick(name); } catch(e) {} }, 60);
+      return;
+    }
+    setPersonPin(name, pin);
+    persistUnlock(name);
+    showToast('🔒 已锁定身份并设好密码');
+    finishPickIdentity(name);
+  });
+  const _pp = document.getElementById('pinPromptOverlay');
+  if (_pp) _pp.style.zIndex = '10060';   // 压在身份闸门上面
 }
 
 // ★ 新版本检测：手机上"添加到桌面"后页面会被长期缓存，导致用着几个月前的旧代码。
@@ -3012,7 +3053,7 @@ function unlockPerson(name) {
 
 function lockPerson(name) {
   showPinPrompt(name, '设置锁定密码', (pin) => {
-    if (pin.length < 2) { showToast('密码至少2位', true); return; }
+    if (pin.length < 4) { showToast('密码至少4位', true); return; }
     setPersonPin(name, pin);
     persistUnlock(name);  // 设密码的人就是本人，直接解锁
     showToast('🔒 身份已锁定');
@@ -3022,7 +3063,7 @@ function lockPerson(name) {
 
 function changePersonPin(name) {
   showPinPrompt(name, '修改锁定密码', (pin) => {
-    if (pin.length < 2) { showToast('密码至少2位', true); return; }
+    if (pin.length < 4) { showToast('密码至少4位', true); return; }
     setPersonPin(name, pin);
     showToast('✅ 密码已修改');
     render();
@@ -4209,7 +4250,12 @@ function resetIdentityPick() {
   if (!confirm('确定重新选择身份吗？\n\n会回到姓名选择页；选别人要输入对方密码。')) return;
   try { localStorage.removeItem(STORAGE_CURRENT); } catch(e) {}
   currentPerson = ''; viewTarget = null; activeDate = null;
-  try { location.reload(); } catch(e) {}
+  window.__needPickIdentity = true;
+  try { const np = document.getElementById('notePanel'); if (np) np.classList.remove('active'); } catch(e) {}
+  // ★ 2026-11-25k：不再整页重载，直接就地渲染 + 弹闸门
+  try { render(); } catch(e) {}
+  try { showIdentityGate(); } catch(e) {}
+  try { if (window.__gateFill) window.__gateFill(); } catch(e) {}
 }
 
 function onIdentityChange(name) {
