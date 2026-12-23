@@ -552,7 +552,7 @@ if (_SB) {
   // ═══ 2026-12-23 进入密码门（页面层）：打开页面先输对密码才进入 ═══
   //   密码只存 SHA-256 哈希（云端 config 的 page_pwd_hash；没设过用内置默认密码）
   //   管理员登录后可在「修改进入密码」改；每次打开页面都要输（本机 PC 也一样）
-  const PAGE_PWD_DEFAULT = 'fszyy8306';
+  const PAGE_PWD_DEFAULT = 'kaoqin8306';
   const PAGE_PWD_HASH_KEY = 'page_pwd_hash';
   window.__pageGate = { unlocked: false };
   // 脚本一执行就先盖不透明遮罩：防止第二段 script 先渲染出内容/密码框出来之前露出来
@@ -643,19 +643,34 @@ if (_SB) {
                              function (e) { if (!done) { done = true; clearTimeout(t); reject(e); } });
     });
   }
-  // 期望的哈希：云端 config 有 page_pwd_hash 就用它，没有/读不到（断网）就用内置默认密码的哈希
-  async function _pageExpectedHash() {
+  // 期望的哈希：云端 config 有 page_pwd_hash 就用它，没设置过 → 默认密码的哈希；连不上云端 → null
+  async function _pageExpectedHashOrNull() {
     try {
       const r = await _withTimeout(_sGET('config?select=value&key=eq.' + PAGE_PWD_HASH_KEY), 5000);
       if (Array.isArray(r) && r.length && r[0].value) return String(r[0].value).trim().toLowerCase();
-    } catch (e) {}
-    return await _sha256Hex(PAGE_PWD_DEFAULT);
+      return await _sha256Hex(PAGE_PWD_DEFAULT);
+    } catch (e) { return null; }
   }
   window.__pageGateCheck = async function (pwd) {
     if (!pwd) return false;
-    const exp = await _pageExpectedHash();
+    let exp = await _pageExpectedHashOrNull();
+    if (exp === null) exp = await _sha256Hex(PAGE_PWD_DEFAULT);
     const h = await _sha256Hex(String(pwd));
-    return h === exp;
+    if (h === exp) {
+      // 记在本机：这台手机/浏览器以后打开不用再输（换设备/清缓存/用 AI 工具打开都会重新要密码）
+      try { localStorage.setItem('att_page_gate_ok', h); } catch (e) {}
+      return true;
+    }
+    return false;
+  };
+  // 本机已记住过进入密码 → 直接放行（密码没被改过的前提下）
+  window.__pageGateAutoCheck = async function () {
+    let saved = '';
+    try { saved = localStorage.getItem('att_page_gate_ok') || ''; } catch (e) {}
+    if (!saved) return false;
+    const exp = await _pageExpectedHashOrNull();
+    if (exp === null) return true;      // 断网：已信任过的设备直接放行
+    return saved === exp;               // 云端改过密码 → 旧记住失效，重新输
   };
   window.__pageGateUnlock = function () {
     window.__pageGate.unlocked = true;
@@ -669,7 +684,7 @@ if (_SB) {
     ov.innerHTML = ''
       + '<div style="width:100%;max-width:360px;background:#fff;border-radius:14px;padding:22px 18px;box-shadow:0 4px 20px rgba(0,0,0,.08);box-sizing:border-box;">'
       + '<div style="font-size:17px;font-weight:600;color:#333;margin-bottom:6px;">🔐 输入进入密码</div>'
-      + '<div style="font-size:12px;color:#888;line-height:1.6;margin-bottom:12px;">考勤日历已加密码保护，请输入团队进入密码（忘记找琨、景斌）。每次打开都要输一次。</div>'
+      + '<div style="font-size:12px;color:#888;line-height:1.6;margin-bottom:12px;">考勤日历已加密码保护，请输入团队进入密码（忘记找琨、景斌）。这台设备输对一次以后就记住，不用天天输。</div>'
       + '<input id="pagePwdInput" type="password" placeholder="进入密码" autocomplete="off" style="width:100%;padding:12px;border:1px solid #d9dce1;border-radius:8px;font-size:16px;box-sizing:border-box;outline:none;">'
       + '<div id="pagePwdErr" style="color:#d14343;font-size:12px;min-height:18px;margin-top:6px;"></div>'
       + '<button id="pagePwdBtn" style="width:100%;padding:12px;border:none;border-radius:8px;background:#1e6fd9;color:#fff;font-size:16px;cursor:pointer;">进入</button>'
@@ -700,6 +715,9 @@ if (_SB) {
         const m = 'key=eq.' + PAGE_PWD_HASH_KEY;
         const ex = await _sGET('config?select=key&' + m);
         ex.length ? await _sPATCH('config', m, { value: h }) : await _sPOST('config', { key: PAGE_PWD_HASH_KEY, value: h });
+      }).then(function (ok) {
+        if (ok) { try { localStorage.setItem('att_page_gate_ok', h); } catch (e) {} }   // 改密码的这台设备继续保持免输
+        return ok;
       });
     });
   };
@@ -1767,9 +1785,17 @@ if (_SB) {
     };
     init = async function() {
       // ★ 2026-12-23 进入密码门：没输对进入密码前，不加载云端数据、不渲染界面
+      //   本机记住过进入密码（常用手机）→ 自动放行免输；新设备/清过缓存/别人电脑打开 → 要输密码
       if (!window.__pageGate || !window.__pageGate.unlocked) {
-        try { window.__showPagePwdGate(); } catch (e) {}
-        return;
+        let auto = false;
+        try { auto = await window.__pageGateAutoCheck(); } catch (e) { auto = false; }
+        if (auto) {
+          window.__pageGate.unlocked = true;
+          try { const ov = document.getElementById('pagePwdGate'); if (ov && ov.parentNode) ov.parentNode.removeChild(ov); } catch (e) {}
+        } else {
+          try { window.__showPagePwdGate(); } catch (e) {}
+          return;
+        }
       }
       // ★ 保存原始 localStorage savePeople（在 _injectOverrides 替换之前）
       const _orig_savePeople_ls = savePeople;
@@ -2206,7 +2232,7 @@ function ensureOTHistory(person, year) {
 }
 
 // ── 云端同步状态（页头一行小字：☁ 已同步 / 未连接；未连接可点一下重试）──
-const APP_VER = '2026-12-23a';
+const APP_VER = '2026-12-23b';
 const APP_START = Date.now();
 function updateSyncBanner() {
   try {
