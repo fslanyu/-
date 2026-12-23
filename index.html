@@ -549,6 +549,161 @@ const _SB = !!(SUPABASE_URL && SUPABASE_KEY && !SUPABASE_URL.includes('xxxx'));
 if (_SB) {
   const _C = { people: null, pinMap: {}, configMap: {}, dataCache: {}, noteCache: {}, lastPush: {} };
 
+  // ═══ 2026-12-23 进入密码门（页面层）：打开页面先输对密码才进入 ═══
+  //   密码只存 SHA-256 哈希（云端 config 的 page_pwd_hash；没设过用内置默认密码）
+  //   管理员登录后可在「修改进入密码」改；每次打开页面都要输（本机 PC 也一样）
+  const PAGE_PWD_DEFAULT = 'fszyy8306';
+  const PAGE_PWD_HASH_KEY = 'page_pwd_hash';
+  window.__pageGate = { unlocked: false };
+  // 脚本一执行就先盖不透明遮罩：防止第二段 script 先渲染出内容/密码框出来之前露出来
+  (function () {
+    try {
+      if (document.getElementById('pagePwdGate')) return;
+      const ov = document.createElement('div');
+      ov.id = 'pagePwdGate';
+      ov.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:10080;background:#f5f6f8;display:flex;align-items:center;justify-content:center;';
+      ov.innerHTML = '<div style="color:#888;font-size:14px;">正在加载…</div>';
+      document.body.appendChild(ov);
+    } catch (e) {}
+  })();
+  // 纯 JS SHA-256（file:// 或老内核没有 crypto.subtle 时兜底）
+  function _sha256HexSync(s) {
+    function utf8(str) {
+      const out = [];
+      for (let i = 0; i < str.length; i++) {
+        let c = str.charCodeAt(i);
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 63)); }
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+          const c2 = str.charCodeAt(++i);
+          const cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+          out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+        } else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)); }
+      }
+      return out;
+    }
+    const bytes = utf8(s);
+    const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const l = bytes.length;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    const hi = Math.floor(l * 8 / 0x100000000), lo = (l * 8) >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255);
+    bytes.push((lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    const rotr = function (x, n) { return (x >>> n) | (x << (32 - n)); };
+    for (let i = 0; i < bytes.length; i += 64) {
+      const w = new Array(64);
+      for (let j = 0; j < 16; j++) w[j] = ((bytes[i + j * 4] << 24) | (bytes[i + j * 4 + 1] << 16) | (bytes[i + j * 4 + 2] << 8) | bytes[i + j * 4 + 3]) | 0;
+      for (let j = 16; j < 64; j++) {
+        const x = w[j - 15], y = w[j - 2];
+        const s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3);
+        const s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+      }
+      let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (let j = 0; j < 64; j++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[j] + w[j]) | 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    return H.map(function (x) { return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
+  }
+  function _sha256Hex(s) {
+    try {
+      if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+        const b = new TextEncoder().encode(String(s));
+        return crypto.subtle.digest('SHA-256', b).then(function (buf) {
+          return Array.from(new Uint8Array(buf)).map(function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+        }).catch(function () { return _sha256HexSync(String(s)); });
+      }
+    } catch (e) {}
+    return Promise.resolve(_sha256HexSync(String(s)));
+  }
+  function _withTimeout(p, ms) {
+    return new Promise(function (resolve, reject) {
+      let done = false;
+      const t = setTimeout(function () { if (!done) { done = true; reject(new Error('timeout')); } }, ms);
+      Promise.resolve(p).then(function (v) { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+                             function (e) { if (!done) { done = true; clearTimeout(t); reject(e); } });
+    });
+  }
+  // 期望的哈希：云端 config 有 page_pwd_hash 就用它，没有/读不到（断网）就用内置默认密码的哈希
+  async function _pageExpectedHash() {
+    try {
+      const r = await _withTimeout(_sGET('config?select=value&key=eq.' + PAGE_PWD_HASH_KEY), 5000);
+      if (Array.isArray(r) && r.length && r[0].value) return String(r[0].value).trim().toLowerCase();
+    } catch (e) {}
+    return await _sha256Hex(PAGE_PWD_DEFAULT);
+  }
+  window.__pageGateCheck = async function (pwd) {
+    if (!pwd) return false;
+    const exp = await _pageExpectedHash();
+    const h = await _sha256Hex(String(pwd));
+    return h === exp;
+  };
+  window.__pageGateUnlock = function () {
+    window.__pageGate.unlocked = true;
+    try { const ov = document.getElementById('pagePwdGate'); if (ov && ov.parentNode) ov.parentNode.removeChild(ov); } catch (e) {}
+    try { init(); } catch (e) {}
+  };
+  window.__showPagePwdGate = function () {
+    let ov = document.getElementById('pagePwdGate');
+    if (!ov) { ov = document.createElement('div'); ov.id = 'pagePwdGate'; document.body.appendChild(ov); }
+    ov.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:10080;background:#f5f6f8;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+    ov.innerHTML = ''
+      + '<div style="width:100%;max-width:360px;background:#fff;border-radius:14px;padding:22px 18px;box-shadow:0 4px 20px rgba(0,0,0,.08);box-sizing:border-box;">'
+      + '<div style="font-size:17px;font-weight:600;color:#333;margin-bottom:6px;">🔐 输入进入密码</div>'
+      + '<div style="font-size:12px;color:#888;line-height:1.6;margin-bottom:12px;">考勤日历已加密码保护，请输入团队进入密码（忘记找琨、景斌）。每次打开都要输一次。</div>'
+      + '<input id="pagePwdInput" type="password" placeholder="进入密码" autocomplete="off" style="width:100%;padding:12px;border:1px solid #d9dce1;border-radius:8px;font-size:16px;box-sizing:border-box;outline:none;">'
+      + '<div id="pagePwdErr" style="color:#d14343;font-size:12px;min-height:18px;margin-top:6px;"></div>'
+      + '<button id="pagePwdBtn" style="width:100%;padding:12px;border:none;border-radius:8px;background:#1e6fd9;color:#fff;font-size:16px;cursor:pointer;">进入</button>'
+      + '</div>';
+    const inp = document.getElementById('pagePwdInput');
+    const btn = document.getElementById('pagePwdBtn');
+    const err = document.getElementById('pagePwdErr');
+    const submit = async function () {
+      const v = ((inp && inp.value) || '').trim();
+      if (!v) { if (err) err.textContent = '请输入密码'; return; }
+      if (btn) { btn.disabled = true; btn.textContent = '正在验证…'; }
+      if (err) err.textContent = '';
+      let ok = false;
+      try { ok = await window.__pageGateCheck(v); } catch (e) { ok = false; }
+      if (ok) { window.__pageGateUnlock(); return; }
+      if (btn) { btn.disabled = false; btn.textContent = '进入'; }
+      if (err) err.textContent = '密码不对（或连不上云端，稍后再试）';
+      try { inp.value = ''; inp.focus(); } catch (e) {}
+    };
+    if (btn) btn.addEventListener('click', submit);
+    if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    setTimeout(function () { try { inp.focus(); } catch (e) {} }, 60);
+  };
+  // 管理员改进入密码（写 config.page_pwd_hash 的 SHA-256 哈希）
+  window.__pageSetPwd = function (pwd) {
+    return _sha256Hex(String(pwd)).then(function (h) {
+      return _sWriteRetry('进入密码', async function () {
+        const m = 'key=eq.' + PAGE_PWD_HASH_KEY;
+        const ex = await _sGET('config?select=key&' + m);
+        ex.length ? await _sPATCH('config', m, { value: h }) : await _sPOST('config', { key: PAGE_PWD_HASH_KEY, value: h });
+      });
+    });
+  };
+
   // ★ 云端连通状态：任何一次读写失败都记下来，界面据此提示"数据没同步"
   //   ★ 2026-10-21d：单次抖动不再立刻报红（手机弱网打开页面时经常第一次连不上），
   //     连续 2 次失败才报红；报红后每 20 秒静默自检，通了自动变绿（不用手点刷新）
@@ -1611,6 +1766,11 @@ if (_SB) {
       })();
     };
     init = async function() {
+      // ★ 2026-12-23 进入密码门：没输对进入密码前，不加载云端数据、不渲染界面
+      if (!window.__pageGate || !window.__pageGate.unlocked) {
+        try { window.__showPagePwdGate(); } catch (e) {}
+        return;
+      }
       // ★ 保存原始 localStorage savePeople（在 _injectOverrides 替换之前）
       const _orig_savePeople_ls = savePeople;
 
@@ -2046,7 +2206,7 @@ function ensureOTHistory(person, year) {
 }
 
 // ── 云端同步状态（页头一行小字：☁ 已同步 / 未连接；未连接可点一下重试）──
-const APP_VER = '2026-11-25l';
+const APP_VER = '2026-12-23a';
 const APP_START = Date.now();
 function updateSyncBanner() {
   try {
@@ -2907,6 +3067,21 @@ function showChangePwd() {
     }
     setPassword(newPwd);
     showToast('✅ 密码修改成功');
+  }, false);
+}
+
+// ★ 2026-12-23 修改「进入密码」（打开页面时输的那个页面密码；只存哈希）
+function showChangePagePwd() {
+  if (!isAdmin) return;
+  showModal('🔐 修改进入密码', '新的进入密码（至少4位，所有人打开页面都要用）', (newPwd) => {
+    if (!newPwd || newPwd.length < 4) {
+      showToast('进入密码至少4位', true);
+      return;
+    }
+    if (!window.__pageSetPwd) { showToast('改进入密码功能没加载好', true); return; }
+    window.__pageSetPwd(newPwd).then(function (ok) {
+      if (ok) showToast('✅ 进入密码已修改（下次打开页面生效）');
+    });
   }, false);
 }
 
@@ -4060,6 +4235,7 @@ function render() {
     ? `<span class="admin-badge">👑 ${currentAdmin}</span>
        <button class="btn-admin logged-in" onclick="doLogout()">退出管理</button>
        <button class="btn-admin" onclick="showChangePwd()">修改密码</button>
+       <button class="btn-admin" onclick="showChangePagePwd()">修改进入密码</button>
        <button class="btn-admin" onclick="showManageAdmins()">管理管理员</button>`
     : `<button class="btn-admin" onclick="showLogin()">🔐 管理员登录</button>`;
 
